@@ -615,3 +615,271 @@ def inject_platform_instructions(repo_root: Path, target: str = "all") -> list[s
         if _inject_instructions(path, _CLAUDE_MD_SECTION_MARKER, _CLAUDE_MD_SECTION):
             updated.append(filename)
     return updated
+
+
+# ---------------------------------------------------------------------------
+# CLI-only mode: skills, CLAUDE.md section, and install helpers
+# ---------------------------------------------------------------------------
+
+_CLI_SKILLS: dict[str, dict[str, str]] = {
+    "explore-codebase-cli.md": {
+        "name": "Explore Codebase (CLI)",
+        "description": "Navigate and understand codebase structure using the graph CLI commands",
+        "body": (
+            "## Explore Codebase (CLI)\n\n"
+            "Use `code-review-graph` CLI commands to explore and understand the codebase.\n\n"
+            "### Steps\n\n"
+            "1. Get minimal context for your task:\n"
+            "   ```bash\n"
+            '   code-review-graph context --task "explore codebase"\n'
+            "   ```\n"
+            "2. Get architecture overview:\n"
+            "   ```bash\n"
+            "   code-review-graph communities overview\n"
+            "   ```\n"
+            "3. List major modules:\n"
+            "   ```bash\n"
+            "   code-review-graph communities list --detail minimal\n"
+            "   ```\n"
+            "4. Search for specific functions or classes:\n"
+            "   ```bash\n"
+            '   code-review-graph search "authentication" --kind Function\n'
+            "   ```\n"
+            "5. Trace relationships:\n"
+            "   ```bash\n"
+            "   code-review-graph query callers_of <qualified_name>\n"
+            "   code-review-graph query callees_of <qualified_name>\n"
+            "   ```\n"
+            "6. Understand execution flows:\n"
+            "   ```bash\n"
+            "   code-review-graph flows list --sort-by criticality\n"
+            "   ```\n\n"
+            "### Tips\n\n"
+            "- Start broad (context, overview) then narrow to specific areas.\n"
+            "- Use `query children_of <file_path>` to see all functions in a file.\n"
+            "- Use `large-functions` to identify complex code.\n"
+            "- Pipe JSON output: `code-review-graph stats | jq '.data'`\n\n"
+            "## Token Efficiency Rules\n"
+            "- ALWAYS start with `code-review-graph context --task \"<your task>\"` first.\n"
+            "- Use `--detail minimal` on all calls. Only escalate when needed.\n"
+            "- Target: ≤5 CLI calls and ≤800 total output tokens per task."
+        ),
+    },
+    "review-changes-cli.md": {
+        "name": "Review Changes (CLI)",
+        "description": "Perform a structured code review using CLI graph commands",
+        "body": (
+            "## Review Changes (CLI)\n\n"
+            "Perform a thorough, risk-aware code review using the CLI graph commands.\n\n"
+            "### Steps\n\n"
+            "1. Get minimal context:\n"
+            "   ```bash\n"
+            '   code-review-graph context --task "review changes"\n'
+            "   ```\n"
+            "2. Get risk-scored change analysis:\n"
+            "   ```bash\n"
+            "   code-review-graph detect-changes --json\n"
+            "   ```\n"
+            "3. Find affected execution flows:\n"
+            "   ```bash\n"
+            "   code-review-graph flows affected\n"
+            "   ```\n"
+            "4. Check test coverage for high-risk functions:\n"
+            "   ```bash\n"
+            "   code-review-graph query tests_for <qualified_name>\n"
+            "   ```\n"
+            "5. Get full blast radius:\n"
+            "   ```bash\n"
+            "   code-review-graph impact --detail minimal\n"
+            "   ```\n\n"
+            "### Output Format\n\n"
+            "Provide findings grouped by risk level (high/medium/low) with:\n"
+            "- What changed and why it matters\n"
+            "- Test coverage status\n"
+            "- Suggested improvements\n"
+            "- Overall merge recommendation\n\n"
+            "## Token Efficiency Rules\n"
+            "- ALWAYS start with `code-review-graph context --task \"<your task>\"` first.\n"
+            "- Use `--detail minimal` on all calls. Only escalate when needed.\n"
+            "- Target: ≤5 CLI calls and ≤800 total output tokens per task."
+        ),
+    },
+    "debug-issue-cli.md": {
+        "name": "Debug Issue (CLI)",
+        "description": "Systematically debug issues using graph CLI commands",
+        "body": (
+            "## Debug Issue (CLI)\n\n"
+            "Use the graph CLI to systematically trace and debug issues.\n\n"
+            "### Steps\n\n"
+            "1. Search for code related to the issue:\n"
+            "   ```bash\n"
+            '   code-review-graph search "<issue keyword>" --detail minimal\n'
+            "   ```\n"
+            "2. Trace call chains:\n"
+            "   ```bash\n"
+            "   code-review-graph query callers_of <qualified_name>\n"
+            "   code-review-graph query callees_of <qualified_name>\n"
+            "   ```\n"
+            "3. View full execution flow:\n"
+            "   ```bash\n"
+            "   code-review-graph flows get --name <flow_name>\n"
+            "   ```\n"
+            "4. Check recent changes for regression:\n"
+            "   ```bash\n"
+            "   code-review-graph detect-changes --json\n"
+            "   ```\n"
+            "5. Get blast radius for suspected files:\n"
+            "   ```bash\n"
+            "   code-review-graph impact --changed-files <file1,file2>\n"
+            "   ```\n\n"
+            "### Tips\n\n"
+            "- Check both callers and callees to understand the full context.\n"
+            "- Look at affected flows to find the entry point triggering the bug.\n"
+            "- Recent changes are the most common source of new issues.\n\n"
+            "## Token Efficiency Rules\n"
+            "- ALWAYS start with `code-review-graph context --task \"<your task>\"` first.\n"
+            "- Use `--detail minimal` on all calls. Only escalate when needed.\n"
+            "- Target: ≤5 CLI calls and ≤800 total output tokens per task."
+        ),
+    },
+    "refactor-safely-cli.md": {
+        "name": "Refactor Safely (CLI)",
+        "description": "Plan and execute safe refactoring using CLI graph commands",
+        "body": (
+            "## Refactor Safely (CLI)\n\n"
+            "Use the graph CLI to plan and execute refactoring with confidence.\n\n"
+            "### Steps\n\n"
+            "1. Get refactoring suggestions:\n"
+            "   ```bash\n"
+            "   code-review-graph refactor suggest\n"
+            "   ```\n"
+            "2. Find dead code:\n"
+            "   ```bash\n"
+            "   code-review-graph refactor dead-code\n"
+            "   ```\n"
+            "3. Preview a rename:\n"
+            "   ```bash\n"
+            "   code-review-graph refactor preview --old-name <name> --new-name <new_name>\n"
+            "   ```\n"
+            "4. Apply the rename (dry-run first):\n"
+            "   ```bash\n"
+            "   code-review-graph refactor apply --refactor-id <id> --dry-run\n"
+            "   code-review-graph refactor apply --refactor-id <id>\n"
+            "   ```\n"
+            "5. Verify impact after refactoring:\n"
+            "   ```bash\n"
+            "   code-review-graph detect-changes --json\n"
+            "   ```\n\n"
+            "### Safety Checks\n\n"
+            "- Always preview before applying (refactor preview shows all affected locations).\n"
+            "- Check `impact` before major refactors.\n"
+            "- Use `flows affected` to ensure no critical paths are broken.\n"
+            "- Use `large-functions` to identify decomposition targets.\n\n"
+            "## Token Efficiency Rules\n"
+            "- ALWAYS start with `code-review-graph context --task \"<your task>\"` first.\n"
+            "- Use `--detail minimal` on all calls. Only escalate when needed.\n"
+            "- Target: ≤5 CLI calls and ≤800 total output tokens per task."
+        ),
+    },
+}
+
+
+def generate_cli_skills(repo_root: Path, skills_dir: Path | None = None) -> Path:
+    """Generate CLI-oriented Claude Code skill files (no MCP required).
+
+    Creates ``.claude/skills/`` directory with 4 CLI skill markdown files.
+
+    Args:
+        repo_root: Repository root directory.
+        skills_dir: Custom skills directory. Defaults to repo_root/.claude/skills.
+
+    Returns:
+        Path to the skills directory.
+    """
+    if skills_dir is None:
+        skills_dir = repo_root / ".claude" / "skills"
+    skills_dir.mkdir(parents=True, exist_ok=True)
+
+    for filename, skill in _CLI_SKILLS.items():
+        path = skills_dir / filename
+        content = (
+            "---\n"
+            f"name: {skill['name']}\n"
+            f"description: {skill['description']}\n"
+            "---\n\n"
+            f"{skill['body']}\n"
+        )
+        path.write_text(content, encoding="utf-8")
+        logger.info("Wrote CLI skill: %s", path)
+
+    return skills_dir
+
+
+_CLAUDE_MD_CLI_SECTION_MARKER = "<!-- code-review-graph CLI tools -->"
+
+_CLAUDE_MD_CLI_SECTION = f"""{_CLAUDE_MD_CLI_SECTION_MARKER}
+## CLI Tools: code-review-graph
+
+**IMPORTANT: This project has a knowledge graph. ALWAYS use the
+`code-review-graph` CLI commands BEFORE using Grep/Glob/Read to explore
+the codebase.** The graph is faster, cheaper (fewer tokens), and gives
+you structural context (callers, dependents, test coverage) that file
+scanning cannot.
+
+Run `code-review-graph watch &` in a background terminal to keep the graph
+updated automatically as you edit files.
+
+### When to use graph CLI FIRST
+
+- **Exploring code**: `code-review-graph search "<query>"` instead of Grep
+- **Understanding impact**: `code-review-graph impact` instead of tracing imports manually
+- **Code review**: `code-review-graph detect-changes --json` instead of reading entire files
+- **Finding relationships**: `code-review-graph query callers_of <target>`
+- **Architecture questions**: `code-review-graph communities overview`
+
+Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
+
+### Key Commands
+
+| Command | Use when |
+|---------|----------|
+| `code-review-graph context --task "..."` | Start any task — ultra-compact context (~100 tokens) |
+| `code-review-graph detect-changes --json` | Reviewing code changes — risk-scored analysis |
+| `code-review-graph review-context` | Need source snippets for review |
+| `code-review-graph impact` | Understanding blast radius of a change |
+| `code-review-graph flows affected` | Finding which execution paths are impacted |
+| `code-review-graph query <pattern> <target>` | Tracing callers, callees, imports, tests |
+| `code-review-graph search "<query>"` | Finding functions/classes by name or keyword |
+| `code-review-graph communities overview` | Understanding high-level codebase structure |
+| `code-review-graph refactor suggest` | Planning refactoring |
+
+### Workflow
+
+1. Start: `code-review-graph context --task "<your task>"` (~100 tokens)
+2. Review: `code-review-graph detect-changes --json` → `code-review-graph flows affected`
+3. Trace: `code-review-graph query tests_for <function>` → check coverage
+4. Add `--detail minimal` to all calls; only escalate to `standard` when needed.
+5. Target: ≤5 CLI calls, ≤800 total tokens of graph context.
+
+### Query Patterns
+
+```
+callers_of     Find all functions that call a given function
+callees_of     Find all functions called by a given function
+imports_of     Find all imports of a given file
+importers_of   Find all files that import a given file
+children_of    Find all nodes in a file or class
+tests_for      Find all tests for a function or class
+inheritors_of  Find all classes inheriting from a given class
+file_summary   Get all nodes in a file
+```
+"""
+
+
+def inject_claude_md_cli(repo_root: Path) -> None:
+    """Append CLI tools section to CLAUDE.md (no-MCP mode)."""
+    _inject_instructions(
+        repo_root / "CLAUDE.md",
+        _CLAUDE_MD_CLI_SECTION_MARKER,
+        _CLAUDE_MD_CLI_SECTION,
+    )

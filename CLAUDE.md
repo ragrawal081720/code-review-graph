@@ -1,4 +1,10 @@
-# CLAUDE.md - Project Context for Claude Code
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Deep Analysis
+
+See [CODEBASE_ANALYSIS.md](CODEBASE_ANALYSIS.md) for a comprehensive technical analysis of the parsing pipeline, graph storage, BFS algorithms, accuracy evaluation, known weaknesses, and test coverage gaps.
 
 ## Project Overview
 
@@ -14,50 +20,51 @@ When using code-review-graph MCP tools, follow these rules:
 
 ## Architecture
 
-- **Core Package**: `code_review_graph/` (Python 3.10+)
-  - `parser.py` — Tree-sitter multi-language AST parser (19 languages including Vue SFC, Solidity, Dart, R, Perl, Lua + Jupyter/Databricks notebooks)
-  - `graph.py` — SQLite-backed graph store (nodes, edges, BFS impact analysis)
-  - `tools.py` — 22 MCP tool implementations
-  - `main.py` — FastMCP server entry point (stdio transport), registers 22 tools + 5 prompts
-  - `incremental.py` — Git-based change detection, file watching
-  - `embeddings.py` — Optional vector embeddings (Local sentence-transformers, Google Gemini, MiniMax)
-  - `visualization.py` — D3.js interactive HTML graph generator
-  - `cli.py` — CLI entry point (install, build, update, watch, status, visualize, serve, wiki, detect-changes, register, unregister, repos, eval)
-  - `flows.py` — Execution flow detection and criticality scoring
-  - `communities.py` — Community detection (Leiden algorithm or file-based grouping) and architecture overview
-  - `search.py` — FTS5 hybrid search (keyword + vector)
-  - `changes.py` — Risk-scored change impact analysis (detect-changes)
-  - `refactor.py` — Rename preview, dead code detection, refactoring suggestions
-  - `hints.py` — Review hint generation
-  - `prompts.py` — 5 MCP prompt templates (review_changes, architecture_map, debug_issue, onboard_developer, pre_merge_check)
-  - `wiki.py` — Markdown wiki generation from community structure
-  - `skills.py` — Skill definitions for Claude Code plugin
-  - `registry.py` — Multi-repo registry with connection pool
-  - `migrations.py` — Database schema migrations (v1-v5)
-  - `tsconfig_resolver.py` — TypeScript path alias resolution
-
-- **VS Code Extension**: `code-review-graph-vscode/` (TypeScript)
-  - Separate subproject with its own `package.json`, `tsconfig.json`
-  - Reads from `.code-review-graph/graph.db` via SQLite
-
+- **Core Package**: `code_review_graph/` (Python 3.10+) — parser, graph store, MCP tools/prompts, CLI, incremental engine, embeddings, visualization, flows, communities, search, changes, refactor, hints, wiki, registry, migrations, skills
+- **VS Code Extension**: `code-review-graph-vscode/` (TypeScript) — separate subproject reading from `.code-review-graph/graph.db` via SQLite
+- **Skills**: `skills/` — Claude Code slash commands: `build-graph`, `review-delta`, `review-pr`
 - **Database**: `.code-review-graph/graph.db` (SQLite, WAL mode)
+
+### Data Flow
+
+**Full build** (`build`): `git ls-files` → Tree-sitter AST per file → nodes/edges written to SQLite with SHA-256 hash per file.
+
+**Incremental update** (`update`): `git diff --name-only` → BFS in graph to find dependents → re-parse only changed + dependent files (hash-gated).
+
+**Review context**: changed files → BFS impact radius (default depth 2, forward + reverse edges) → token-efficient context with test-gap warnings.
+
+**Auto-update hook**: `hooks.json` fires `PostToolUse` on Write/Edit/Bash events, triggering incremental update automatically during a Claude Code session.
+
+### Qualified Name Format
+
+Nodes are identified by qualified names — critical for graph queries and debugging:
+- Files: absolute path (`/repo/src/auth.py`)
+- Functions: `file_path::function_name` (`/repo/src/auth.py::authenticate`)
+- Methods: `file_path::ClassName.method_name` (`/repo/src/auth.py::AuthService.login`)
 
 ## Key Commands
 
 ```bash
-# Development
-uv run pytest tests/ --tb=short -q          # Run tests (572 tests)
-uv run ruff check code_review_graph/        # Lint
+# Tests
+uv run pytest tests/ --tb=short -q                                              # All tests
+uv run pytest tests/test_parser.py -v                                           # Single test file
+uv run pytest --cov=code_review_graph --cov-report=term-missing --cov-fail-under=50  # With coverage
+
+# Lint & type check
+uv run ruff check code_review_graph/
 uv run mypy code_review_graph/ --ignore-missing-imports --no-strict-optional
 
-# Build & test
+# Graph CLI
 uv run code-review-graph build              # Full graph build
-uv run code-review-graph update             # Incremental update
+uv run code-review-graph update             # Incremental update (changed files only)
+uv run code-review-graph watch              # Auto-update on file changes
 uv run code-review-graph status             # Show stats
 uv run code-review-graph serve              # Start MCP server
+uv run code-review-graph visualize          # Generate interactive HTML graph
 uv run code-review-graph wiki               # Generate markdown wiki
 uv run code-review-graph detect-changes     # Risk-scored change analysis
 uv run code-review-graph register <path>    # Register repo in multi-repo registry
+uv run code-review-graph unregister <id>    # Remove repo from registry
 uv run code-review-graph repos              # List registered repos
 uv run code-review-graph eval               # Run evaluation benchmarks
 ```
@@ -84,28 +91,7 @@ uv run code-review-graph eval               # Run evaluation benchmarks
 
 ## Test Structure
 
-- `tests/test_parser.py` — Parser correctness, cross-file resolution
-- `tests/test_graph.py` — Graph CRUD, stats, impact radius
-- `tests/test_tools.py` — MCP tool integration tests
-- `tests/test_visualization.py` — Export, HTML generation, C++ resolution
-- `tests/test_incremental.py` — Build, update, migration, git ops
-- `tests/test_multilang.py` — 19 language parsing tests (including Vue, Solidity, Dart, R, Perl, XS, Lua)
-- `tests/test_embeddings.py` — Vector encode/decode, similarity, store
-- `tests/test_flows.py` — Execution flow detection and criticality
-- `tests/test_communities.py` — Community detection, architecture overview
-- `tests/test_changes.py` — Risk-scored change analysis
-- `tests/test_refactor.py` — Rename preview, dead code, suggestions
-- `tests/test_search.py` — FTS5 hybrid search
-- `tests/test_hints.py` — Review hint generation
-- `tests/test_prompts.py` — MCP prompt template tests
-- `tests/test_wiki.py` — Wiki generation
-- `tests/test_skills.py` — Skill definitions
-- `tests/test_registry.py` — Multi-repo registry
-- `tests/test_migrations.py` — Database migrations
-- `tests/test_eval.py` — Evaluation framework
-- `tests/test_tsconfig_resolver.py` — TypeScript path resolution
-- `tests/test_integration_v2.py` — v2 pipeline integration test
-- `tests/fixtures/` — Sample files for each supported language
+Test files in `tests/` follow a 1:1 mapping with `code_review_graph/` modules (e.g. `test_parser.py`, `test_graph.py`, `test_tools.py`). `tests/fixtures/` contains sample source files for each supported language. `tests/test_integration_v2.py` covers the full build → update → query pipeline end-to-end.
 
 ## CI Pipeline
 
