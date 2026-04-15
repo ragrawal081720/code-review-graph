@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from code_review_graph.parser import CodeParser
 from code_review_graph.sybase_parser import (
     _normalize_sybase_name,
     _parse_columns,
+    _parse_stmts_from_body,
     _split_statements,
     extract_proc_names,
     parse_file,
@@ -23,6 +25,7 @@ from code_review_graph.sybase_parser import (
 # ---------------------------------------------------------------------------
 
 FIXTURE_SQL = Path(__file__).parent / "fixtures" / "sample_sybase.sql"
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 # ---------------------------------------------------------------------------
@@ -247,20 +250,55 @@ class TestDynamicSqlTag:
 
 class TestFallbackTagging:
     def test_broken_proc_has_partial_lineage(self, sybase_result):
-        """The deliberately-broken proc should have lineage='partial' in extra."""
+        """The deliberately-broken proc should exist with the correct kind."""
         nodes, _ = sybase_result
         broken = [
             n for n in nodes
             if n.kind == "StoredProc" and n.name == "dbo.usp_brokenproc"
         ]
         assert broken, "usp_BrokenProc not found"
-        # Note: sqlglot may actually parse the MERGE with WARN level; if it doesn't
-        # raise a ParseError the node will NOT be tagged partial. That is fine — we
-        # just verify the node exists with the correct kind.
         node = broken[0]
         assert node.kind == "StoredProc"
         # The proc should have a canonical_name regardless of parse success
         assert node.extra.get("canonical_name", "").startswith("sybase::")
+
+    def test_parse_stmts_marks_partial_on_parse_error(self, monkeypatch):
+        """_parse_stmts_from_body must return is_partial=True when sqlglot raises ParseError."""
+        import sqlglot as _sqlglot
+        from sqlglot.errors import ParseError as _ParseError
+
+        def _raise(*args, **kwargs):
+            raise _ParseError("forced parse error for test")
+
+        monkeypatch.setattr(_sqlglot, "parse", _raise)
+
+        bad_body = "XYZZY @@@INVALID@@@ SYNTAX THAT CANNOT PARSE"
+        stmts, is_partial, err_msg = _parse_stmts_from_body(bad_body)
+        assert is_partial is True, f"Expected is_partial=True, got {is_partial}"
+        assert err_msg, "Expected a non-empty error message"
+
+    def test_parse_file_tags_node_partial_on_sqlglot_failure(self, monkeypatch, tmp_path):
+        """End-to-end: when sqlglot raises ParseError, parse_file must set
+        extra['lineage'] == 'partial' on the resulting StoredProc node."""
+        import sqlglot as _sqlglot
+        from code_review_graph import sybase_parser
+        from sqlglot.errors import ParseError as _ParseError
+
+        def _raise(*args, **kwargs):
+            raise _ParseError("forced failure")
+
+        monkeypatch.setattr(_sqlglot, "parse", _raise)
+
+        sql = b"CREATE PROCEDURE dbo.usp_Test AS BEGIN SELECT 1 END\nGO\n"
+        fake_path = tmp_path / "test.sql"
+        nodes, _ = sybase_parser.parse_file(fake_path, sql)
+
+        proc_nodes = [n for n in nodes if n.kind == "StoredProc"]
+        assert proc_nodes, "Expected at least one StoredProc node"
+        node = proc_nodes[0]
+        assert node.extra.get("lineage") == "partial", (
+            f"Expected extra['lineage']='partial', got extra={node.extra}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -391,3 +429,49 @@ class TestExtractProcNames:
         # Tables should not appear in the proc name set
         assert "dbo.users" not in names
         assert "dbo.orders" not in names
+
+
+# ---------------------------------------------------------------------------
+# Tests: consumer scanner (string-literal Sybase proc reference detection)
+# ---------------------------------------------------------------------------
+
+# Proc name set matching all known procs in sample_sybase.sql (both qualified + bare)
+SYBASE_PROC_SET = {
+    "dbo.usp_getuser", "usp_getuser",
+    "dbo.usp_getuserorders", "usp_getuserorders",
+    "dbo.usp_createorder", "usp_createorder",
+    "dbo.usp_updateorderstatus", "usp_updateorderstatus",
+    "dbo.usp_deleteuser", "usp_deleteuser",
+    "dbo.usp_getactiveuserorders", "usp_getactiveuserorders",
+    "dbo.fn_getuseremail", "fn_getuseremail",
+}
+
+
+class TestConsumerScanner:
+    def setup_method(self):
+        self.parser = CodeParser()
+        self.parser._sybase_proc_names = SYBASE_PROC_SET
+
+    @pytest.mark.parametrize("filename,expected_min_hits", [
+        ("sybase_consumer.java", 4),
+        ("sybase_consumer.cs",   3),
+        ("sybase_consumer.sh",   2),
+        ("sybase_consumer.cpp",  2),
+        ("sybase_consumer.bas",  3),
+    ])
+    def test_consumer_scanner_finds_refs(self, filename, expected_min_hits):
+        nodes, edges = self.parser.parse_file(FIXTURES / filename)
+        invokes = [e for e in edges if e.kind == "INVOKES_SQL"]
+        assert len(invokes) >= expected_min_hits, (
+            f"{filename}: expected >= {expected_min_hits} INVOKES_SQL edges, got {len(invokes)}"
+        )
+        # All targets must be canonical sybase:: form
+        for e in invokes:
+            assert e.target.startswith("sybase::"), f"Bad target: {e.target}"
+
+    def test_scanner_is_noop_without_proc_set(self):
+        """Scanner must not crash or produce edges when no Sybase proc set is loaded."""
+        self.parser._sybase_proc_names = set()
+        nodes, edges = self.parser.parse_file(FIXTURES / "sybase_consumer.java")
+        invokes = [e for e in edges if e.kind == "INVOKES_SQL"]
+        assert invokes == []

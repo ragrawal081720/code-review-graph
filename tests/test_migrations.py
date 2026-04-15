@@ -134,6 +134,32 @@ class TestMigrations:
         tables = _get_table_names(self.store._conn)
         assert "community_summaries" in tables
 
+    def test_v7_canonical_name_column_exists(self):
+        """canonical_name column and index must exist after migration."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "graph.db"
+            store = GraphStore(db_path)
+            store.close()
+            with sqlite3.connect(db_path) as conn:
+                cols = [r[1] for r in conn.execute("PRAGMA table_info(nodes)")]
+                assert "canonical_name" in cols
+                indexes = [r[1] for r in conn.execute("PRAGMA index_list(nodes)")]
+                assert any("canonical" in idx for idx in indexes)
+
+    def test_v7_migration_idempotent(self):
+        """Running migrations twice must not fail or duplicate the canonical_name column."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "graph.db"
+            store = GraphStore(db_path)
+            store.close()
+            # Run migrations a second time — must not raise
+            with sqlite3.connect(db_path) as conn:
+                run_migrations(conn)
+            # Column must still exist exactly once
+            with sqlite3.connect(db_path) as conn:
+                cols = [r[1] for r in conn.execute("PRAGMA table_info(nodes)")]
+                assert cols.count("canonical_name") == 1
+
 
 def _get_table_names(conn: sqlite3.Connection) -> set[str]:
     """Helper: return all table/view names in the database."""
