@@ -54,7 +54,12 @@ class Registry:
             json.dumps(data, indent=2) + "\n", encoding="utf-8"
         )
 
-    def register(self, path: str, alias: str | None = None) -> dict[str, str]:
+    def register(
+        self,
+        path: str,
+        alias: str | None = None,
+        role: str | None = None,
+    ) -> dict[str, str]:
         """Register a repository path.
 
         Validates that the path contains a ``.git`` or ``.code-review-graph``
@@ -63,13 +68,21 @@ class Registry:
         Args:
             path: Absolute or relative path to the repository root.
             alias: Optional short alias for the repository.
+            role: Optional role for cross-repo linking. Accepted values:
+                ``"sybase"`` (the SQL source repo) or ``"consumer"`` (a repo that
+                calls Sybase procs).  Omit to leave this repo out of cross-repo
+                linking.
 
         Returns:
             The registered entry dict.
 
         Raises:
             ValueError: If the path is not a valid repository.
+            ValueError: If role is given but not one of the accepted values.
         """
+        if role is not None and role not in ("sybase", "consumer"):
+            raise ValueError(f"role must be 'sybase' or 'consumer', got: {role!r}")
+
         resolved = Path(path).resolve()
         if not resolved.is_dir():
             raise ValueError(f"Path is not a directory: {resolved}")
@@ -84,15 +97,19 @@ class Registry:
             str_path = str(resolved)
             for entry in self._repos:
                 if entry["path"] == str_path:
-                    # Update alias if provided
+                    # Update alias / role if provided
                     if alias:
                         entry["alias"] = alias
-                        self._save()
+                    if role is not None:
+                        entry["role"] = role
+                    self._save()
                     return entry
 
             new_entry: dict[str, str] = {"path": str_path}
             if alias:
                 new_entry["alias"] = alias
+            if role is not None:
+                new_entry["role"] = role
             self._repos.append(new_entry)
             self._save()
             return new_entry
@@ -158,6 +175,18 @@ class Registry:
                 if entry["path"] == resolved:
                     return dict(entry)
             return None
+
+    def find_by_role(self, role: str) -> list[dict[str, str]]:
+        """Return all repositories registered with the given role.
+
+        Args:
+            role: The role to filter by (e.g. ``"sybase"`` or ``"consumer"``).
+
+        Returns:
+            List of matching entry dicts (may be empty).
+        """
+        with self._lock:
+            return [dict(e) for e in self._repos if e.get("role") == role]
 
 
 class ConnectionPool:

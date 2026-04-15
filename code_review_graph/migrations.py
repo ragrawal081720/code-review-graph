@@ -157,6 +157,18 @@ def _migrate_v5(conn: sqlite3.Connection) -> None:
         logger.info("Migration v5: created nodes_fts FTS5 virtual table")
 
 
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    """v7: Add canonical_name column to nodes (for Sybase cross-repo identity)."""
+    if not _has_column(conn, "nodes", "canonical_name"):
+        conn.execute("ALTER TABLE nodes ADD COLUMN canonical_name TEXT")
+        logger.info("Migration v7: added 'canonical_name' column to nodes")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_nodes_canonical ON nodes(canonical_name)"
+        " WHERE canonical_name IS NOT NULL"
+    )
+    logger.info("Migration v7: ensured ix_nodes_canonical index")
+
+
 def _migrate_v6(conn: sqlite3.Connection) -> None:
     """v6: Add pre-computed summary tables for token-efficient queries."""
     conn.execute("""
@@ -213,6 +225,7 @@ MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     4: _migrate_v4,
     5: _migrate_v5,
     6: _migrate_v6,
+    7: _migrate_v7,
 }
 
 LATEST_VERSION = max(MIGRATIONS.keys())

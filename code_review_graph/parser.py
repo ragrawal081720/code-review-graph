@@ -111,6 +111,17 @@ EXTENSION_TO_LANGUAGE: dict[str, str] = {
     ".ex": "elixir",
     ".exs": "elixir",
     ".ipynb": "notebook",
+    # SQL files: mapped to "sql" so detect_language returns a non-None value.
+    # In parse_bytes, when sybase_proc_names is set, "sql" is delegated to
+    # sybase_parser; otherwise it falls through to the generic tree-sitter SQL path.
+    ".sql": "sql",
+    # Sybase T-SQL — unambiguous extensions routed directly to sybase_parser.
+    ".prc": "sybase",
+    ".proc": "sybase",
+    ".trg": "sybase",
+    ".tsql": "sybase",
+    ".syb": "sybase",
+    ".bas": "vba",  # VBA modules — consumer scanner handles string-literal scan
 }
 
 # Tree-sitter node type mappings per language
@@ -340,13 +351,24 @@ class CodeParser:
 
     _MODULE_CACHE_MAX = 15_000  # Evict cache to cap memory on huge monorepos
 
-    def __init__(self) -> None:
+    def __init__(self, sybase_proc_names: Optional[set[str]] = None) -> None:
+        """Initialize the code parser.
+
+        Args:
+            sybase_proc_names: Optional set of known Sybase proc/function names
+                (both schema-qualified and bare forms). When provided, consumer
+                language files (.java, .cs, .bash, .cpp, .bas) are also scanned
+                for string-literal references to those names.  When None, the
+                consumer scanner is a no-op.
+        """
         self._parsers: dict[str, object] = {}
         self._module_file_cache: dict[str, Optional[str]] = {}
         self._export_symbol_cache: dict[str, Optional[str]] = {}
         self._tsconfig_resolver = TsconfigResolver()
         # Per-parse cache of Dart pubspec root lookups; see #87
         self._dart_pubspec_cache: dict[tuple[str, str], Optional[Path]] = {}
+        # Sybase proc name set for consumer-side string-literal scanning
+        self._sybase_proc_names: Optional[set[str]] = sybase_proc_names
 
     def _get_parser(self, language: str):  # type: ignore[arg-type]
         if language not in self._parsers:
@@ -393,6 +415,21 @@ class CodeParser:
         ):
             return self._parse_databricks_py_notebook(path, source)
 
+        # Sybase T-SQL files: delegate entirely to sybase_parser (tree-sitter-sql
+        # produces ERROR nodes on CREATE PROCEDURE / TRIGGER / EXEC).
+        # Also route .sql files when the parser was configured with a sybase proc-name
+        # set (meaning the enclosing repo is role=sybase).
+        if language == "sybase" or (
+            language == "sql" and self._sybase_proc_names is not None
+        ):
+            from . import sybase_parser as _sybase_parser  # lazy import to avoid circular
+            # Consumer scanner is not meaningful for SQL files
+            return _sybase_parser.parse_file(path, source)
+
+        # VBA modules: no tree-sitter grammar available; consumer-scanner only
+        if language == "vba":
+            return self._parse_vba_consumer(path, source)
+
         parser = self._get_parser(language)
         if not parser:
             return [], []
@@ -427,6 +464,17 @@ class CodeParser:
 
         # Resolve bare call targets to qualified names using same-file definitions
         edges = self._resolve_call_targets(nodes, edges, file_path_str)
+
+        # Consumer SQL-ref scanner: scan string literals for Sybase proc references.
+        # Runs after the normal tree-sitter pass for consumer languages.
+        if self._sybase_proc_names and language in (
+            "java", "csharp", "bash", "cpp",
+        ):
+            edges.extend(
+                self._scan_sql_refs_in_strings(
+                    language, source, nodes, self._sybase_proc_names, file_path_str,
+                )
+            )
 
         # Generate TESTED_BY edges: when a test function calls a production
         # function, create an edge from the production function back to the test.
@@ -910,6 +958,187 @@ class CodeParser:
                     )
             resolved.append(edge)
         return resolved
+
+    # ---------------------------------------------------------------------------
+    # Consumer SQL-reference scanner
+    # ---------------------------------------------------------------------------
+
+    # Tree-sitter node types that contain raw string content for each language
+    _STRING_NODE_TYPES: dict[str, list[str]] = {
+        "java": ["string_literal", "string"],
+        "csharp": ["string_literal", "verbatim_string_literal", "interpolated_string"],
+        "bash": ["string", "raw_string", "ansi_c_string", "string_content", "heredoc_body"],
+        "cpp": ["string_literal", "raw_string_literal"],
+    }
+
+    def _scan_sql_refs_in_strings(
+        self,
+        language: str,
+        source: bytes,
+        nodes: list[NodeInfo],
+        sybase_proc_names: set[str],
+        file_path: str,
+    ) -> list[EdgeInfo]:
+        """Scan string literals in a consumer-language file for Sybase proc references.
+
+        For each string literal found, test its content against the registered
+        Sybase proc-name set using word-boundary matching. For each hit, find the
+        nearest enclosing Function/Class node by line range and emit a pending
+        INVOKES_SQL edge with target = ``sybase::<schema>.<procname>``.
+
+        This is a no-op when sybase_proc_names is empty.
+        """
+        if not sybase_proc_names:
+            return []
+
+        # Build a sorted list of (line_start, line_end, qualified_name) for functions
+        func_ranges: list[tuple[int, int, str]] = []
+        for node in nodes:
+            if node.kind in ("Function", "Method"):
+                qn = self._qualify(node.name, file_path, node.parent_name)
+                func_ranges.append((node.line_start, node.line_end, qn))
+        func_ranges.sort()
+
+        string_types = set(self._STRING_NODE_TYPES.get(language, []))
+        if not string_types:
+            return []
+
+        parser = self._get_parser(language)
+        if not parser:
+            return []
+
+        tree = parser.parse(source)
+        edges: list[EdgeInfo] = []
+
+        def _find_enclosing_func(lineno: int) -> Optional[str]:
+            best: Optional[str] = None
+            for ls, le, qn in func_ranges:
+                if ls <= lineno <= le:
+                    if best is None:
+                        best = qn
+                    # Prefer the tightest range
+                    prev_ls, prev_le, _ = next(
+                        (t for t in func_ranges if t[2] == best), (0, 999999, "")
+                    )
+                    if (le - ls) < (prev_le - prev_ls):
+                        best = qn
+            # Fall back to file node
+            return best or file_path
+
+        def _walk(node) -> None:  # type: ignore[no-untyped-def]
+            if node.type in string_types:
+                raw = node.text.decode("utf-8", errors="replace")
+                # Strip common quote characters from the literal value
+                content = raw.strip("'\"`")
+                lineno = node.start_point[0] + 1
+                for proc_name in sybase_proc_names:
+                    # Word-boundary match, case-insensitive
+                    pat = re.escape(proc_name)
+                    if re.search(rf"(?i)\b{pat}\b", content):
+                        # Build canonical target
+                        if "." in proc_name:
+                            schema, bare = proc_name.split(".", 1)
+                        else:
+                            schema, bare = "dbo", proc_name
+                        target = f"sybase::{schema}.{bare}"
+                        enclosing = _find_enclosing_func(lineno)
+                        edges.append(EdgeInfo(
+                            kind="INVOKES_SQL",
+                            source=enclosing or file_path,
+                            target=target,
+                            file_path=file_path,
+                            line=lineno,
+                            extra={"match_text": proc_name},
+                        ))
+            for child in node.children:
+                _walk(child)
+
+        _walk(tree.root_node)
+        return edges
+
+    def _parse_vba_consumer(
+        self,
+        path: Path,
+        source: bytes,
+    ) -> tuple[list[NodeInfo], list[EdgeInfo]]:
+        """Parse a VBA module for consumer SQL-reference scanning.
+
+        There is no tree-sitter grammar for VBA, so we use a minimal line-based
+        approach: extract Sub/Function names by regex, then scan string literals.
+        """
+        file_path_str = str(path)
+        nodes: list[NodeInfo] = [
+            NodeInfo(
+                kind="File",
+                name=file_path_str,
+                file_path=file_path_str,
+                line_start=1,
+                line_end=source.count(b"\n") + 1,
+                language="vba",
+            )
+        ]
+        edges: list[EdgeInfo] = []
+        text = source.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+
+        # Extract Sub/Function definitions
+        sub_re = re.compile(
+            r"^\s*(?:Private\s+|Public\s+)?(?:Sub|Function)\s+(\w+)\s*\(",
+            re.IGNORECASE,
+        )
+        # Track open sub/function ranges
+        open_subs: list[tuple[int, str]] = []
+        end_re = re.compile(r"^\s*End\s+(?:Sub|Function)\b", re.IGNORECASE)
+        func_ranges: list[tuple[int, int, str]] = []
+
+        for lineno, line in enumerate(lines, start=1):
+            m = sub_re.match(line)
+            if m:
+                open_subs.append((lineno, m.group(1)))
+            elif end_re.match(line) and open_subs:
+                start_line, sub_name = open_subs.pop()
+                qn = f"{file_path_str}::{sub_name}"
+                func_ranges.append((start_line, lineno, qn))
+                nodes.append(NodeInfo(
+                    kind="Function",
+                    name=sub_name,
+                    file_path=file_path_str,
+                    line_start=start_line,
+                    line_end=lineno,
+                    language="vba",
+                    parent_name=None,
+                ))
+
+        if self._sybase_proc_names:
+            # Scan for string literals (VBA strings are delimited by double quotes)
+            string_re = re.compile(r'"([^"]*)"')
+            for lineno, line in enumerate(lines, start=1):
+                for m in string_re.finditer(line):
+                    content = m.group(1)
+                    for proc_name in self._sybase_proc_names:
+                        pat = re.escape(proc_name)
+                        if re.search(rf"(?i)\b{pat}\b", content):
+                            if "." in proc_name:
+                                schema, bare = proc_name.split(".", 1)
+                            else:
+                                schema, bare = "dbo", proc_name
+                            target = f"sybase::{schema}.{bare}"
+                            # Find enclosing Sub/Function
+                            enclosing = file_path_str
+                            for ls, le, qn in func_ranges:
+                                if ls <= lineno <= le:
+                                    enclosing = qn
+                                    break
+                            edges.append(EdgeInfo(
+                                kind="INVOKES_SQL",
+                                source=enclosing,
+                                target=target,
+                                file_path=file_path_str,
+                                line=lineno,
+                                extra={"match_text": proc_name},
+                            ))
+
+        return nodes, edges
 
     _MAX_AST_DEPTH = 180  # Guard against pathologically nested source files
     _MAX_TEST_DESCRIPTION_LEN = 200  # Cap test description length in node names

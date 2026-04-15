@@ -31,7 +31,8 @@ logger = logging.getLogger(__name__)
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS nodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,          -- File, Class, Function, Type, Test
+    kind TEXT NOT NULL,          -- File, Class, Function, Type, Test,
+                                 -- StoredProc, SqlFunction, Trigger, Table, View, Column
     name TEXT NOT NULL,
     qualified_name TEXT NOT NULL UNIQUE,
     file_path TEXT NOT NULL,
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     is_test INTEGER DEFAULT 0,
     file_hash TEXT,
     extra TEXT DEFAULT '{}',
+    canonical_name TEXT,         -- repo-independent alias e.g. sybase::dbo.usp_GetUser
     updated_at REAL NOT NULL
 );
 
@@ -170,13 +172,15 @@ class GraphStore:
         now = time.time()
         qualified = self._make_qualified(node)
         extra = json.dumps(node.extra) if node.extra else "{}"
+        # Extract canonical_name from extra (set by sybase_parser) if available
+        canonical_name: Optional[str] = node.extra.get("canonical_name") if node.extra else None
 
         self._conn.execute(
             """INSERT INTO nodes
                (kind, name, qualified_name, file_path, line_start, line_end,
                 language, parent_name, params, return_type, modifiers, is_test,
-                file_hash, extra, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                file_hash, extra, canonical_name, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(qualified_name) DO UPDATE SET
                  kind=excluded.kind, name=excluded.name,
                  file_path=excluded.file_path, line_start=excluded.line_start,
@@ -184,14 +188,15 @@ class GraphStore:
                  parent_name=excluded.parent_name, params=excluded.params,
                  return_type=excluded.return_type, modifiers=excluded.modifiers,
                  is_test=excluded.is_test, file_hash=excluded.file_hash,
-                 extra=excluded.extra, updated_at=excluded.updated_at
+                 extra=excluded.extra, canonical_name=excluded.canonical_name,
+                 updated_at=excluded.updated_at
             """,
             (
                 node.kind, node.name, qualified, node.file_path,
                 node.line_start, node.line_end, node.language,
                 node.parent_name, node.params, node.return_type,
                 node.modifiers, int(node.is_test), file_hash,
-                extra, now,
+                extra, canonical_name, now,
             ),
         )
         row = self._conn.execute(

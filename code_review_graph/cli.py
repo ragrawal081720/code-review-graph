@@ -726,6 +726,15 @@ def main() -> None:
     )
     register_cmd.add_argument("path", help="Path to the repository root")
     register_cmd.add_argument("--alias", default=None, help="Short alias for the repository")
+    register_cmd.add_argument(
+        "--role",
+        choices=["sybase", "consumer"],
+        default=None,
+        help=(
+            "Role for cross-repo linking: 'sybase' for the SQL source repo, "
+            "'consumer' for repos that call Sybase procs."
+        ),
+    )
 
     # unregister
     unregister_cmd = sub.add_parser(
@@ -872,6 +881,34 @@ def main() -> None:
     )
     crs_cmd.add_argument("--limit", type=int, default=20, help="Max results (default: 20)")
     _add_common_args(crs_cmd, pretty=True, repo=False)
+
+    # link-cross-repo — resolve consumer INVOKES_SQL edges against the Sybase repo
+    sub.add_parser(
+        "link-cross-repo",
+        help=(
+            "Resolve consumer INVOKES_SQL edges against the registered Sybase repo "
+            "and write cross-repo edges to ~/.code-review-graph/links.db"
+        ),
+    )
+
+    # sql-impact — show all consumers of a Sybase proc across registered repos
+    sql_impact_cmd = sub.add_parser(
+        "sql-impact",
+        help="Show all consumer callers of a Sybase proc across registered repos",
+    )
+    sql_impact_cmd.add_argument(
+        "proc_name",
+        help=(
+            "Bare or schema-qualified Sybase proc name, "
+            "e.g. 'usp_GetUser' or 'dbo.usp_GetUser'"
+        ),
+    )
+    sql_impact_cmd.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
 
     # --- flows subcommand group ---
     flows_cmd = sub.add_parser("flows", help="Execution flow operations")
@@ -1140,9 +1177,12 @@ def main() -> None:
         registry = Registry()
         if args.command == "register":
             try:
-                entry = registry.register(args.path, alias=args.alias)
+                entry = registry.register(
+                    args.path, alias=args.alias, role=getattr(args, "role", None)
+                )
                 alias_info = f" (alias: {entry['alias']})" if entry.get("alias") else ""
-                print(f"Registered: {entry['path']}{alias_info}")
+                role_info = f" [role: {entry['role']}]" if entry.get("role") else ""
+                print(f"Registered: {entry['path']}{alias_info}{role_info}")
             except ValueError as exc:
                 logging.error(str(exc))
                 sys.exit(1)
@@ -1165,8 +1205,45 @@ def main() -> None:
                 else:
                     for entry in repos:
                         alias = entry.get("alias", "")
+                        role = entry.get("role", "")
                         alias_str = f"  ({alias})" if alias else ""
-                        print(f"  {entry['path']}{alias_str}")
+                        role_str = f"  [{role}]" if role else ""
+                        print(f"  {entry['path']}{alias_str}{role_str}")
+        return
+
+    if args.command == "link-cross-repo":
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+        from .cross_repo_link import CrossRepoLinker
+
+        try:
+            linker = CrossRepoLinker()
+            link_report = linker.run()
+            print(str(link_report))
+        except ValueError as exc:
+            logging.error(str(exc))
+            sys.exit(1)
+        return
+
+    if args.command == "sql-impact":
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+        from .cross_repo_link import get_impact
+
+        hits = get_impact(args.proc_name)
+        if not hits:
+            print(f"No cross-repo callers found for: {args.proc_name}")
+            return
+        if getattr(args, "format", "text") == "json":
+            import json as _json
+            print(_json.dumps(hits, indent=2))
+        else:
+            print(f"Callers of {args.proc_name}:")
+            for h in hits:
+                print(
+                    f"  {h['source_qualified']} "
+                    f"({h['source_repo']}) "
+                    f"→ {h['target_canonical']} "
+                    f"at {h.get('file_path', '')}:{h.get('line', 0)}"
+                )
         return
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
