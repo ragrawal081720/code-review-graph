@@ -249,18 +249,28 @@ class TestDynamicSqlTag:
 # ---------------------------------------------------------------------------
 
 class TestFallbackTagging:
-    def test_broken_proc_has_partial_lineage(self, sybase_result):
-        """The deliberately-broken proc should exist with the correct kind."""
-        nodes, _ = sybase_result
-        broken = [
-            n for n in nodes
-            if n.kind == "StoredProc" and n.name == "dbo.usp_brokenproc"
-        ]
-        assert broken, "usp_BrokenProc not found"
-        node = broken[0]
-        assert node.kind == "StoredProc"
-        # The proc should have a canonical_name regardless of parse success
-        assert node.extra.get("canonical_name", "").startswith("sybase::")
+    def test_broken_proc_has_partial_lineage(self, monkeypatch):
+        """When sqlglot raises ParseError, parse_file must set extra['lineage']='partial'
+        on the BrokenProc node from the fixture."""
+        import sqlglot
+        from code_review_graph import sybase_parser
+        from sqlglot.errors import ParseError
+
+        def _raise(*a, **kw):
+            raise ParseError("forced failure")
+
+        monkeypatch.setattr(sqlglot, "parse", _raise)
+
+        nodes, _ = sybase_parser.parse_file(FIXTURE_SQL, FIXTURE_SQL.read_bytes())
+        nodes_by_name = {n.name: n for n in nodes}
+        # The normalized name is dbo.usp_brokenproc
+        assert "dbo.usp_brokenproc" in nodes_by_name, (
+            f"BrokenProc node missing; nodes={list(nodes_by_name)}"
+        )
+        broken = nodes_by_name["dbo.usp_brokenproc"]
+        assert broken.extra.get("lineage") == "partial", (
+            f"Expected lineage='partial', got extra={broken.extra}"
+        )
 
     def test_parse_stmts_marks_partial_on_parse_error(self, monkeypatch):
         """_parse_stmts_from_body must return is_partial=True when sqlglot raises ParseError."""

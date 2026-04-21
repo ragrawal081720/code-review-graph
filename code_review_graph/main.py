@@ -45,6 +45,7 @@ from .tools import (
     run_postprocess,
     semantic_search_nodes,
 )
+from .tools.sql_impact import get_sql_impact as get_sql_impact_func
 
 # NOTE: Thread-safe for stdio MCP (single-threaded). If adding HTTP/SSE
 # transport with concurrent requests, replace with contextvars.ContextVar.
@@ -701,6 +702,29 @@ def cross_repo_search_tool(
         limit: Maximum results per repo. Default: 20.
     """
     return cross_repo_search_func(query=query, kind=kind, limit=limit)
+
+
+@mcp.tool()
+def get_sql_impact_tool(
+    proc_name: str,
+    registry_path: Optional[str] = None,
+    links_db: Optional[str] = None,
+) -> dict:
+    """Return all consumer callsites for a Sybase proc across registered repos.
+
+    Queries ~/.code-review-graph/links.db populated by 'code-review-graph link-cross-repo'.
+    Use this to find all Java, C#, Bash, C++, or VBA callsites invoking a given SQL proc.
+
+    Args:
+        proc_name: Bare name (usp_GetUser) or schema-qualified (dbo.usp_GetUser).
+        registry_path: Override path to registry.json.
+        links_db: Override path to links.db.
+    """
+    return get_sql_impact_func(
+        proc_name=proc_name,
+        registry_path=registry_path,
+        links_db=links_db,
+    )
 
 
 @mcp.prompt()

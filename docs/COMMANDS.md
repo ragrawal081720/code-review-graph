@@ -19,7 +19,7 @@ Review a PR or branch diff.
 - Full impact analysis across all PR commits
 - Structured output with risk assessment
 
-## MCP Tools (22 total)
+## MCP Tools (23 total)
 
 ### Core Tools
 
@@ -249,6 +249,8 @@ code-review-graph wiki                         # Generate markdown wiki from com
 code-review-graph register <path> [--alias name]  # Register a repository
 code-review-graph unregister <path_or_alias>       # Remove from registry
 code-review-graph repos                            # List registered repositories
+code-review-graph link-cross-repo                 # Resolve INVOKES_SQL edges across registered repos → writes to ~/.code-review-graph/links.db
+code-review-graph sql-impact <proc_name>          # Show all consumer callsites for a Sybase proc across repos
 
 # Evaluation
 code-review-graph eval                         # Run evaluation benchmarks
@@ -256,3 +258,24 @@ code-review-graph eval                         # Run evaluation benchmarks
 # Server
 code-review-graph serve                        # Start MCP server (stdio)
 ```
+
+### Cross-Repo SQL Workflow
+
+1. Register all repos (Sybase source + consumer repos):
+   ```
+   code-review-graph register ./sybase-db --alias sybase --role sybase
+   code-review-graph register ./java-app  --alias java   --role consumer
+   ```
+2. Build graphs for each repo:
+   ```
+   cd sybase-db && code-review-graph build
+   cd java-app  && code-review-graph build
+   ```
+3. Link cross-repo edges:
+   ```
+   code-review-graph link-cross-repo
+   ```
+4. Query SQL proc impact:
+   ```
+   code-review-graph sql-impact usp_GetUser
+   ```

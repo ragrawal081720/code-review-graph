@@ -832,3 +832,108 @@ class TestGetMinimalContext:
             task="refactor auth module", repo_root=str(self.root),
         )
         assert "refactor" in result["next_tool_suggestions"]
+
+
+class TestGetImpactRadiusCrossRepo:
+    """Tests that get_impact_radius always includes cross_repo_consumers keys."""
+
+    def setup_method(self):
+        import shutil
+        self.tmp = tempfile.mkdtemp()
+        self.root = Path(self.tmp).resolve()
+        (self.root / ".git").mkdir()
+        (self.root / ".code-review-graph").mkdir()
+        db_path = str(self.root / ".code-review-graph" / "graph.db")
+        self.store = GraphStore(db_path)
+        # Seed a simple Python node so the graph is non-empty
+        self.store.upsert_node(NodeInfo(
+            kind="File", name="app.py", file_path=str(self.root / "app.py"),
+            line_start=1, line_end=10, language="python",
+        ))
+        self.store.commit()
+
+    def teardown_method(self):
+        self.store.close()
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_no_changed_files_has_cross_repo_keys(self):
+        """The early-return path (no changed files) must include cross_repo keys."""
+        from code_review_graph.tools.query import get_impact_radius
+        from unittest.mock import patch
+
+        # Patch _get_store to return our test store + root
+        with patch("code_review_graph.tools.query._get_store") as mock_get_store, \
+             patch("code_review_graph.incremental.get_changed_files", return_value=[]), \
+             patch("code_review_graph.incremental.get_staged_and_unstaged", return_value=[]):
+            mock_get_store.return_value = (self.store, self.root)
+            result = get_impact_radius(repo_root=str(self.root))
+
+        assert "cross_repo_consumers" in result
+        assert "cross_repo_total" in result
+        assert result["cross_repo_consumers"] == []
+        assert result["cross_repo_total"] == 0
+
+    def test_standard_result_has_cross_repo_keys(self):
+        """Standard detail level result always includes cross_repo_consumers."""
+        from code_review_graph.tools.query import get_impact_radius
+        from unittest.mock import patch
+
+        with patch("code_review_graph.tools.query._get_store") as mock_get_store:
+            mock_get_store.return_value = (self.store, self.root)
+            result = get_impact_radius(
+                changed_files=["app.py"],
+                repo_root=str(self.root),
+                detail_level="standard",
+            )
+
+        assert "cross_repo_consumers" in result, f"Missing key in: {list(result.keys())}"
+        assert "cross_repo_total" in result
+        assert isinstance(result["cross_repo_consumers"], list)
+        assert isinstance(result["cross_repo_total"], int)
+
+    def test_minimal_result_has_cross_repo_keys(self):
+        """Minimal detail level result also includes cross_repo_consumers."""
+        from code_review_graph.tools.query import get_impact_radius
+        from unittest.mock import patch
+
+        with patch("code_review_graph.tools.query._get_store") as mock_get_store:
+            mock_get_store.return_value = (self.store, self.root)
+            result = get_impact_radius(
+                changed_files=["app.py"],
+                repo_root=str(self.root),
+                detail_level="minimal",
+            )
+
+        assert "cross_repo_consumers" in result, f"Missing key in: {list(result.keys())}"
+        assert "cross_repo_total" in result
+        assert isinstance(result["cross_repo_consumers"], list)
+
+    def test_get_impact_exception_degrades_gracefully(self):
+        """When get_impact raises, cross_repo_consumers=[] and no exception propagates."""
+        from code_review_graph.tools.query import get_impact_radius
+        from unittest.mock import patch
+
+        def raising_get_impact(proc_name, **kwargs):
+            raise RuntimeError("links.db not found")
+
+        with patch("code_review_graph.tools.query._get_store") as mock_get_store, \
+             patch("code_review_graph.tools.query.get_impact", side_effect=raising_get_impact):
+            mock_get_store.return_value = (self.store, self.root)
+            # Seed a StoredProc node so the cross-repo branch is exercised
+            self.store.upsert_node(NodeInfo(
+                kind="StoredProc", name="usp_GetUser",
+                file_path=str(self.root / "procs.sql"),
+                line_start=1, line_end=20, language="sql",
+            ))
+            self.store.commit()
+
+            # Should not raise even though get_impact raises
+            result = get_impact_radius(
+                changed_files=["procs.sql"],
+                repo_root=str(self.root),
+                detail_level="standard",
+            )
+
+        assert result["cross_repo_consumers"] == []
+        assert result["cross_repo_total"] == 0

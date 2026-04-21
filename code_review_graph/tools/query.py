@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ..cross_repo_link import get_impact
 from ..embeddings import EmbeddingStore
 from ..graph import edge_to_dict, node_to_dict
 from ..hints import generate_hints, get_session
@@ -70,6 +71,8 @@ def get_impact_radius(
                 "impacted_files": [],
                 "truncated": False,
                 "total_impacted": 0,
+                "cross_repo_consumers": [],
+                "cross_repo_total": 0,
             }
 
         # Convert to absolute paths for graph lookup
@@ -96,6 +99,21 @@ def get_impact_radius(
                 f" of {total_impacted} impacted nodes"
             )
 
+        # Augment with cross-repo consumers for Sybase proc nodes in the impact set
+        cross_repo_consumers: list[dict] = []
+        try:
+            sybase_kinds = {"StoredProc", "SqlFunction"}
+            all_nodes = impacted_dicts + changed_dicts
+            seen: set[str] = set()
+            for node in all_nodes:
+                if node.get("kind") in sybase_kinds:
+                    name = node.get("name") or node.get("qualified_name", "")
+                    if name and name not in seen:
+                        seen.add(name)
+                        cross_repo_consumers.extend(get_impact(name))
+        except Exception:
+            logger.debug("Cross-repo consumer lookup failed", exc_info=True)
+
         if detail_level == "minimal":
             impacted_count = len(impacted_dicts)
             if impacted_count > 20:
@@ -114,6 +132,8 @@ def get_impact_radius(
                 "impacted_file_count": len(result["impacted_files"]),
                 "key_entities": key_entities,
                 "truncated": truncated,
+                "cross_repo_consumers": cross_repo_consumers[:10],
+                "cross_repo_total": len(cross_repo_consumers),
             }
 
         return {
@@ -126,6 +146,8 @@ def get_impact_radius(
             "edges": edge_dicts,
             "truncated": truncated,
             "total_impacted": total_impacted,
+            "cross_repo_consumers": cross_repo_consumers,
+            "cross_repo_total": len(cross_repo_consumers),
         }
     finally:
         store.close()

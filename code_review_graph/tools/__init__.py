@@ -1,6 +1,6 @@
 """MCP tool definitions for the Code Review Graph server.
 
-Exposes 22 tools:
+Exposes 23 tools:
 1. build_or_update_graph  - full or incremental build
 2. get_impact_radius      - blast radius from changed files
 3. query_graph            - predefined graph queries
@@ -23,6 +23,7 @@ Exposes 22 tools:
 20. get_wiki_page         - retrieve a specific wiki page
 21. list_repos            - list registered repositories
 22. cross_repo_search     - search across all registered repositories
+23. get_sql_impact        - cross-repo consumer callsite lookup for a Sybase proc
 """
 
 from __future__ import annotations
@@ -84,6 +85,9 @@ from .review import (
     get_review_context,
 )
 
+# -- sql_impact -------------------------------------------------------------
+from .sql_impact import get_sql_impact
+
 __all__ = [
     # _common
     "_BUILTIN_CALL_NAMES",
@@ -118,6 +122,8 @@ __all__ = [
     # registry_tools
     "cross_repo_search_func",
     "list_repos_func",
+    # sql_impact
+    "get_sql_impact",
     # review
     "detect_changes_func",
     "get_affected_flows_func",
