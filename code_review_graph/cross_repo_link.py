@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -149,6 +150,23 @@ def _load_canonical_procs(
     return result
 
 
+def get_sybase_proc_names(sybase_db_path: Path) -> set[str]:
+    """Return all StoredProc/SqlFunction names from a Sybase graph.db.
+
+    Returns both schema-qualified forms ('dbo.usp_foo') and bare forms ('usp_foo')
+    so the consumer scanner can match either variant in string literals.
+    """
+    canonical_procs = _load_canonical_procs(sybase_db_path, "")
+    names: set[str] = set()
+    for canon in canonical_procs:
+        # canon = "sybase::dbo.usp_getuser"
+        bare_part = canon[len("sybase::"):]   # "dbo.usp_getuser"
+        names.add(bare_part)
+        if "." in bare_part:
+            names.add(bare_part.split(".", 1)[1])  # "usp_getuser"
+    return names
+
+
 def _load_invokes_sql_edges(consumer_db_path: Path) -> list[dict]:
     """Load all pending INVOKES_SQL edges from a consumer repo's graph.db."""
     conn = sqlite3.connect(str(consumer_db_path), check_same_thread=False)
@@ -203,11 +221,16 @@ class CrossRepoLinker:
                 "Run: code-review-graph register <path> --role sybase"
             )
         if len(sybase_entries) > 1:
+            _multi_sybase_msg = (
+                f"Warning: multiple role=sybase repos found ({len(sybase_entries)}); "
+                f"using first: {sybase_entries[0]['path']}"
+            )
             logger.warning(
                 "Multiple role=sybase repos found (%d); using the first: %s",
                 len(sybase_entries),
                 sybase_entries[0]["path"],
             )
+            print(_multi_sybase_msg, file=sys.stderr)
         sybase_entry = sybase_entries[0]
         sybase_repo_path = sybase_entry["path"]
 
@@ -284,10 +307,11 @@ class CrossRepoLinker:
         now = time.time()
         resolved_rows: list[tuple] = []
         unresolved: list[dict] = []
+        canonical_procs_lower = {k.lower(): v for k, v in canonical_procs.items()}
 
         for edge in edges:
             target_canon = edge["target"]
-            if target_canon in canonical_procs:
+            if target_canon.lower() in canonical_procs_lower:
                 report.resolved += 1
                 extra = edge.get("extra") or "{}"
                 resolved_rows.append((
@@ -371,12 +395,14 @@ def get_impact(
         return []
 
     # Build canonical target patterns to match
-    if "." in proc_name:
-        schema, bare = proc_name.split(".", 1)
+    # Strip "sybase::" prefix if caller passes a canonical name
+    name = proc_name.removeprefix("sybase::")
+    if "." in name:
+        schema, bare = name.split(".", 1)
         patterns = [f"sybase::{schema.lower()}.{bare.lower()}"]
     else:
         # Accept any schema
-        patterns = [f"sybase::%.{proc_name.lower()}"]
+        patterns = [f"sybase::%.{name.lower()}"]
 
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row

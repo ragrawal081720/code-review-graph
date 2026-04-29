@@ -909,6 +909,12 @@ def main() -> None:
         default="text",
         help="Output format (default: text)",
     )
+    sql_impact_cmd.add_argument(
+        "--links-db",
+        dest="links_db",
+        default=None,
+        help="Path to a custom links.db (default: ~/.code-review-graph/links.db)",
+    )
 
     # --- flows subcommand group ---
     flows_cmd = sub.add_parser("flows", help="Execution flow operations")
@@ -1226,11 +1232,15 @@ def main() -> None:
 
     if args.command == "sql-impact":
         logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+        from pathlib import Path as _Path
+
         from .cross_repo_link import get_impact
 
-        hits = get_impact(args.proc_name)
+        _links_db_path = _Path(args.links_db) if getattr(args, "links_db", None) else None
+        hits = get_impact(args.proc_name, links_db=_links_db_path)
         if not hits:
             print(f"No cross-repo callers found for: {args.proc_name}")
+            print("Hint: run 'code-review-graph link-cross-repo' to populate cross-repo links.")
             return
         if getattr(args, "format", "text") == "json":
             import json as _json
@@ -1304,9 +1314,28 @@ def main() -> None:
             pp = "none" if getattr(args, "skip_postprocess", False) else (
                 "minimal" if getattr(args, "skip_flows", False) else "full"
             )
+            # Load Sybase proc names from the registry (if a sybase-role repo is registered)
+            _sybase_proc_names: set[str] | None = None
+            try:
+                from .cross_repo_link import _get_graph_db_path, get_sybase_proc_names
+                from .registry import Registry
+                _reg = Registry()
+                _sybase_entries = _reg.find_by_role("sybase")
+                if _sybase_entries:
+                    _sdb = _get_graph_db_path(_sybase_entries[0]["path"])
+                    if _sdb:
+                        _sybase_proc_names = get_sybase_proc_names(_sdb)
+                        if _sybase_proc_names:
+                            logger.info(
+                                "Loaded %d Sybase proc names for consumer scanning.",
+                                len(_sybase_proc_names),
+                            )
+            except Exception:
+                pass  # Non-fatal; consumer scanning disabled if registry unavailable
             from .tools.build import build_or_update_graph
             result = build_or_update_graph(
                 full_rebuild=True, repo_root=str(repo_root), postprocess=pp,
+                sybase_proc_names=_sybase_proc_names,
             )
             if getattr(args, "json_output", False):
                 _json_output(result)
@@ -1326,10 +1355,29 @@ def main() -> None:
             pp = "none" if getattr(args, "skip_postprocess", False) else (
                 "minimal" if getattr(args, "skip_flows", False) else "full"
             )
+            # Load Sybase proc names from the registry (if a sybase-role repo is registered)
+            _sybase_proc_names_upd: set[str] | None = None
+            try:
+                from .cross_repo_link import _get_graph_db_path, get_sybase_proc_names
+                from .registry import Registry
+                _reg = Registry()
+                _sybase_entries = _reg.find_by_role("sybase")
+                if _sybase_entries:
+                    _sdb = _get_graph_db_path(_sybase_entries[0]["path"])
+                    if _sdb:
+                        _sybase_proc_names_upd = get_sybase_proc_names(_sdb)
+                        if _sybase_proc_names_upd:
+                            logger.info(
+                                "Loaded %d Sybase proc names for consumer scanning.",
+                                len(_sybase_proc_names_upd),
+                            )
+            except Exception:
+                pass  # Non-fatal; consumer scanning disabled if registry unavailable
             from .tools.build import build_or_update_graph
             result = build_or_update_graph(
                 full_rebuild=False, repo_root=str(repo_root),
                 base=args.base, postprocess=pp,
+                sybase_proc_names=_sybase_proc_names_upd,
             )
             if getattr(args, "json_output", False):
                 _json_output(result)

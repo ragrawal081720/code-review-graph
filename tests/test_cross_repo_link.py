@@ -375,3 +375,73 @@ class TestRegistryRole:
 
         entries_no_role = reg.find_by_role("sybase")
         assert entries_no_role == []
+
+
+# ---------------------------------------------------------------------------
+# End-to-end pipeline tests
+# ---------------------------------------------------------------------------
+
+class TestEndToEndPipeline:
+    """Real parse → consumer scan → link → query (no manual edge insertion)."""
+
+    def test_real_parse_produces_invokes_sql_edges(self, tmp_path: Path) -> None:
+        """Parsing sybase fixture + java consumer with proc names injected produces INVOKES_SQL edges."""
+        import code_review_graph.sybase_parser as _sp
+        from code_review_graph.sybase_parser import extract_proc_names
+        from code_review_graph.parser import CodeParser
+
+        # 1. Parse Sybase fixture to get proc names
+        sql_file = Path(__file__).parent / "fixtures" / "sample_sybase.sql"
+        sybase_nodes, _ = _sp.parse_file(sql_file, sql_file.read_bytes())
+        proc_names = extract_proc_names(sybase_nodes)
+        assert proc_names, "sample_sybase.sql must define at least one proc"
+
+        # 2. Parse Java consumer with proc names injected
+        java_file = Path(__file__).parent / "fixtures" / "sybase_consumer.java"
+        parser = CodeParser(sybase_proc_names=proc_names)
+        _, edges = parser.parse_file(java_file)
+        invokes = [e for e in edges if e.kind == "INVOKES_SQL"]
+        assert len(invokes) >= 1, "Consumer scanner must detect at least one INVOKES_SQL edge"
+        for e in invokes:
+            assert e.target.startswith("sybase::"), f"Bad target: {e.target}"
+
+    def test_get_sybase_proc_names_from_db(
+        self,
+        sybase_repo: Path,
+    ) -> None:
+        """get_sybase_proc_names returns both schema-qualified and bare-name forms."""
+        from code_review_graph.cross_repo_link import get_sybase_proc_names
+
+        db_path = sybase_repo / ".code-review-graph" / "graph.db"
+        names = get_sybase_proc_names(db_path)
+
+        # sybase_repo inserts canonical_name "sybase::dbo.usp_getuser" and "sybase::dbo.usp_createorder"
+        # get_sybase_proc_names strips "sybase::" prefix and also adds bare names
+        assert "dbo.usp_getuser" in names
+        assert "usp_getuser" in names
+        assert "dbo.usp_createorder" in names
+        assert "usp_createorder" in names
+
+    def test_sybase_prefix_handled_by_get_impact(
+        self,
+        sybase_repo: Path,
+        consumer_repo: Path,
+        registry_path: Path,
+        links_db_path: Path,
+    ) -> None:
+        """get_impact with sybase:: prefix returns same results as bare/schema-qualified lookup."""
+        reg = Registry(path=registry_path)
+        reg.register(str(sybase_repo), role="sybase")
+        reg.register(str(consumer_repo), role="consumer")
+
+        linker = _PatchedLinker(registry_path, links_db_path)
+        linker.run()
+
+        # B2 fix: sybase:: prefix should be stripped before querying
+        hits_prefixed = get_impact("sybase::dbo.usp_getuser", links_db=links_db_path)
+        hits_bare = get_impact("usp_getuser", links_db=links_db_path)
+        hits_qualified = get_impact("dbo.usp_getuser", links_db=links_db_path)
+
+        assert len(hits_prefixed) >= 1, "sybase:: prefix lookup must return results"
+        assert hits_prefixed == hits_bare, "sybase:: prefix result must equal bare name result"
+        assert hits_prefixed == hits_qualified, "sybase:: prefix result must equal schema-qualified result"

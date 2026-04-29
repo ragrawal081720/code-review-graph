@@ -287,6 +287,7 @@ def build_or_update_graph(
     base: str = "HEAD~1",
     postprocess: str = "full",
     recurse_submodules: bool | None = None,
+    sybase_proc_names: set[str] | None = None,
 ) -> dict[str, Any]:
     """Build or incrementally update the code knowledge graph.
 
@@ -303,6 +304,9 @@ def build_or_update_graph(
             via ``git ls-files --recurse-submodules``. When None
             (default), falls back to the CRG_RECURSE_SUBMODULES
             environment variable. Default: disabled.
+        sybase_proc_names: Optional set of Sybase stored proc names loaded from
+            a registered Sybase repo. When provided, consumer-repo parsers will
+            emit INVOKES_SQL edges for matching string literals.
 
     Returns:
         Summary with files_parsed/updated, node/edge counts, and errors.
@@ -310,7 +314,9 @@ def build_or_update_graph(
     store, root = _get_store(repo_root)
     try:
         if full_rebuild:
-            result = full_build(root, store, recurse_submodules)
+            result = full_build(
+                root, store, recurse_submodules, sybase_proc_names=sybase_proc_names,
+            )
             build_result = {
                 "status": "ok",
                 "build_type": "full",
@@ -322,7 +328,7 @@ def build_or_update_graph(
                 **result,
             }
         else:
-            result = incremental_update(root, store, base=base)
+            result = incremental_update(root, store, base=base, sybase_proc_names=sybase_proc_names)
             if result["files_updated"] == 0:
                 return {
                     "status": "ok",

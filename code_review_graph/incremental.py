@@ -466,20 +466,29 @@ def find_dependents(
 
 
 def _parse_single_file(
-    args: tuple[str, str],
+    args: tuple,
 ) -> tuple[str, list, list, str | None, str]:
     """Parse one file in a worker process.
 
     Returns ``(rel_path, nodes, edges, error_or_none, file_hash)``.
     Must be a module-level function so ``ProcessPoolExecutor`` can
     serialise it across processes.
+
+    ``args`` is either ``(rel_path, repo_root_str)`` or
+    ``(rel_path, repo_root_str, sybase_proc_names_frozenset)``.
     """
-    rel_path, repo_root_str = args
+    if len(args) == 3:
+        rel_path, repo_root_str, sybase_proc_names_frozen = args
+    else:
+        rel_path, repo_root_str = args
+        sybase_proc_names_frozen = None
     abs_path = Path(repo_root_str) / rel_path
     try:
         raw = abs_path.read_bytes()
         fhash = hashlib.sha256(raw).hexdigest()
-        parser = CodeParser()
+        parser = CodeParser(
+            sybase_proc_names=set(sybase_proc_names_frozen) if sybase_proc_names_frozen else None
+        )
         nodes, edges = parser.parse_bytes(abs_path, raw)
         return (rel_path, nodes, edges, None, fhash)
     except Exception as e:
@@ -490,6 +499,7 @@ def full_build(
     repo_root: Path,
     store: GraphStore,
     recurse_submodules: bool | None = None,
+    sybase_proc_names: set[str] | None = None,
 ) -> dict:
     """Full rebuild of the entire graph.
 
@@ -498,8 +508,10 @@ def full_build(
         store: Graph database store.
         recurse_submodules: If True, include files from git submodules.
             When *None*, falls back to ``CRG_RECURSE_SUBMODULES`` env var.
+        sybase_proc_names: Optional set of Sybase stored proc names to inject
+            into the parser so consumer repos can emit INVOKES_SQL edges.
     """
-    parser = CodeParser()
+    parser = CodeParser(sybase_proc_names=sybase_proc_names)
     files = collect_all_files(repo_root, recurse_submodules)
 
     # Purge stale data from files no longer on disk
@@ -540,7 +552,12 @@ def full_build(
                 logger.info("Progress: %d/%d files parsed", i, file_count)
     else:
         # Parallel parsing — store calls remain serial (SQLite single-writer)
-        args_list = [(rel_path, str(repo_root)) for rel_path in files]
+        _frozen_procs = frozenset(sybase_proc_names) if sybase_proc_names else None
+        args_list: list[tuple] = (
+            [(rel_path, str(repo_root), _frozen_procs) for rel_path in files]
+            if _frozen_procs
+            else [(rel_path, str(repo_root)) for rel_path in files]
+        )
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=_MAX_PARSE_WORKERS,
         ) as executor:
@@ -582,9 +599,10 @@ def incremental_update(
     store: GraphStore,
     base: str = "HEAD~1",
     changed_files: list[str] | None = None,
+    sybase_proc_names: set[str] | None = None,
 ) -> dict:
     """Incremental update: re-parse changed + dependent files only."""
-    parser = CodeParser()
+    parser = CodeParser(sybase_proc_names=sybase_proc_names)
     ignore_patterns = _load_ignore_patterns(repo_root)
 
     # Determine changed files
@@ -666,12 +684,17 @@ def incremental_update(
                 logger.warning("Error parsing %s: %s", rel_path, e)
                 errors.append({"file": rel_path, "error": str(e)})
     else:
-        args_list = [(rel_path, str(repo_root)) for rel_path in to_parse]
+        _frozen_procs = frozenset(sybase_proc_names) if sybase_proc_names else None
+        args_list_upd: list[tuple] = (
+            [(rel_path, str(repo_root), _frozen_procs) for rel_path in to_parse]
+            if _frozen_procs
+            else [(rel_path, str(repo_root)) for rel_path in to_parse]
+        )
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=_MAX_PARSE_WORKERS,
         ) as executor:
             for rel_path, nodes, edges, error, fhash in executor.map(
-                _parse_single_file, args_list, chunksize=20,
+                _parse_single_file, args_list_upd, chunksize=20,
             ):
                 if error:
                     logger.warning("Error parsing %s: %s", rel_path, error)
@@ -710,17 +733,23 @@ def incremental_update(
 _DEBOUNCE_SECONDS = 0.3
 
 
-def watch(repo_root: Path, store: GraphStore) -> None:
+def watch(repo_root: Path, store: GraphStore, sybase_proc_names: set[str] | None = None) -> None:
     """Watch for file changes and auto-update the graph.
 
     Uses a 300ms debounce to batch rapid-fire saves into a single update.
+
+    Args:
+        repo_root: Repository root directory.
+        store: Graph database store.
+        sybase_proc_names: Optional set of Sybase stored proc names injected at
+            startup so the watcher parser can emit INVOKES_SQL edges.
     """
     import threading
 
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import Observer
 
-    parser = CodeParser()
+    parser = CodeParser(sybase_proc_names=sybase_proc_names)
     ignore_patterns = _load_ignore_patterns(repo_root)
 
     class GraphUpdateHandler(FileSystemEventHandler):

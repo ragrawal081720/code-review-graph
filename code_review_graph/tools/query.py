@@ -107,7 +107,11 @@ def get_impact_radius(
             seen: set[str] = set()
             for node in all_nodes:
                 if node.get("kind") in sybase_kinds:
-                    name = node.get("name") or node.get("qualified_name", "")
+                    name = (
+                        node.get("canonical_name")
+                        or node.get("name")
+                        or node.get("qualified_name", "")
+                    )
                     if name and name not in seen:
                         seen.add(name)
                         cross_repo_consumers.extend(get_impact(name))
